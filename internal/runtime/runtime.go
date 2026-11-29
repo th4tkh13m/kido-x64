@@ -108,6 +108,7 @@ type Info struct {
 	GPUTrace    string               `json:"gpuTrace,omitempty"`
 	Labels      map[string]string    `json:"labels,omitempty"`
 	RootUUID    string               `json:"rootUUID"`
+	GuestArch   string               `json:"guestArch,omitempty"` // x86_64 for a native x86_64 image; empty is arm64
 	Main        *Process             `json:"main,omitempty"`
 	Detached    bool                 `json:"detached,omitempty"`
 	AutoRemove  bool                 `json:"autoRemove,omitempty"`

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	goruntime "runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -21,10 +22,27 @@ const (
 	KVMModeTCG = "tcg"
 )
 
+// HostKVMCapable reports whether KVM on a goarch host can run the arm64 Darwin guest. Hardware
+// virtualization only runs guests of the host's own architecture, so every other host (x86_64
+// laptops included) runs the guest under QEMU's TCG emulator instead.
+func HostKVMCapable(goarch string) bool { return goarch == "arm64" }
+
+// ParseKVMMode parses KIDO_ACCEL for this host. "auto" (or unset) picks KVM on arm64 hosts and TCG
+// everywhere else.
 func ParseKVMMode(raw string) (string, error) {
-	switch strings.ToLower(strings.TrimSpace(raw)) {
+	return parseKVMMode(raw, goruntime.GOARCH)
+}
+
+func parseKVMMode(raw, goarch string) (string, error) {
+	switch v := strings.ToLower(strings.TrimSpace(raw)); v {
 	case "", "auto", KVMModeKVM:
-		return KVMModeKVM, nil
+		if HostKVMCapable(goarch) {
+			return KVMModeKVM, nil
+		}
+		if v == KVMModeKVM {
+			return "", fmt.Errorf("KIDO_ACCEL=kvm: KVM cannot run arm64 Darwin guests on a %s host; unset KIDO_ACCEL or set KIDO_ACCEL=tcg", goarch)
+		}
+		return KVMModeTCG, nil
 	case KVMModeTCG:
 		return KVMModeTCG, nil
 	default:
@@ -36,9 +54,17 @@ func KVMModeFromEnv() (string, error) {
 	return ParseKVMMode(os.Getenv("KIDO_ACCEL"))
 }
 
+// linuxQEMUAccelConfig returns QEMU's machine arguments for mode. Under TCG, pauth-impdef=on swaps
+// the architected QARMA pointer-authentication cipher for QEMU's much cheaper IMPDEF one: arm64e
+// code signs and checks pointers on nearly every call, and guests cannot tell the two apart.
+// tcgBootArgs relax XNU's spinlock timeouts (0.25s, and 0.125s for ticket locks) to 20s under TCG.
+// An emulated vCPU thread that the host deschedules, as a busy host does, stalls a lock holder far
+// longer than real hardware ever does, and XNU then panics with "Ticket spinlock ... timeout".
+var tcgBootArgs = []string{"slto_us=20000000", "tlto_us=20000000"}
+
 func linuxQEMUAccelConfig(mode string) ([]string, time.Duration) {
 	if mode == KVMModeTCG {
-		return []string{"-machine", "virt,gic-version=3", "-accel", "tcg,thread=multi", "-cpu", "max"}, tcgReadyTimeout
+		return []string{"-machine", "virt,gic-version=3", "-accel", "tcg,thread=multi", "-cpu", "max,pauth-impdef=on"}, tcgReadyTimeout
 	}
 	return []string{"-machine", "virt,gic-version=host", "-accel", "kvm", "-cpu", "host"}, readyTimeout
 }

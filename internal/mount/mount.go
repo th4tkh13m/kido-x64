@@ -217,15 +217,18 @@ func sameSource(src string) error {
 }
 
 // QEMUArgs returns the QEMU arguments that attach the container's Disks. QEMU must run in dir.
-func QEMUArgs(dir string) ([]string, error) {
+//
+// liveFS says the caller attaches the live Shares itself (QEMU's vhost-user-fs, served by kido-vmm);
+// without it a live mount is an error.
+func QEMUArgs(dir string, liveFS bool) ([]string, error) {
 	st, err := load(dir)
 	if err != nil {
 		return nil, err
 	}
-	if st != nil {
+	if st != nil && !liveFS {
 		for _, m := range st.Mounts {
 			if m.Live {
-				return nil, fmt.Errorf("mount %s is shared live, which needs the vz backend", m.Source)
+				return nil, fmt.Errorf("mount %s is shared live, which needs the vz or kvm backend, or kido-vmm next to kido for QEMU", m.Source)
 			}
 		}
 	}
@@ -266,6 +269,12 @@ func VZArgs(dir string) ([]string, []Share, error) {
 		}
 		args = append(args, flag, d.File)
 	}
+	return append(args, ShareArgs(shares)...), shares, nil
+}
+
+// ShareArgs returns the kido-vmm --share and --share-ro arguments for shares.
+func ShareArgs(shares []Share) []string {
+	var args []string
 	for _, sh := range shares {
 		flag := "--share"
 		if sh.ReadOnly {
@@ -273,7 +282,7 @@ func VZArgs(dir string) ([]string, []Share, error) {
 		}
 		args = append(args, flag, sh.Name+"="+sh.Source)
 	}
-	return args, shares, nil
+	return args
 }
 
 // keepUnapplied moves aside the changes of an earlier boot that were collected but never applied,

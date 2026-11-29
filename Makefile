@@ -6,7 +6,9 @@ CARGO       ?= cargo
 HOST_OS     := $(shell $(GO) env GOHOSTOS)
 HOST_ARCH   := $(shell $(GO) env GOHOSTARCH)
 TARGET_OS   ?= $(if $(GOOS),$(GOOS),$(HOST_OS))
-TARGET_ARCH ?= $(if $(GOARCH),$(GOARCH),arm64)
+# macOS builds are arm64 (Apple Silicon). Linux builds default to the host arch: arm64 hosts run the
+# guest with KVM and kido-vmm, other hosts (x86_64) emulate it with QEMU TCG.
+TARGET_ARCH ?= $(if $(GOARCH),$(GOARCH),$(if $(filter linux,$(TARGET_OS)),$(HOST_ARCH),arm64))
 HAVE_VULKAN_HDR := $(shell test -f /usr/include/vulkan/vulkan.h && echo yes || echo no)
 PREFIX      ?= /usr/local
 DESTDIR     ?=
@@ -17,7 +19,8 @@ DISTDIR ?= dist
 # A tag's leading "v" is dropped (v0.1.0 -> 0.1.0). Falls back to the version of the last build, so
 # a later `sudo make install` (where git refuses a checkout owned by another user) neither changes
 # the version nor rebuilds as root.
-VERSION ?= $(shell v=$$(git describe --always --dirty 2>/dev/null) && echo "$${v\#v}" || cat $(OUT)/.version 2>/dev/null || echo 0.0.0-dev)
+# sed rather than $${v#v}: Make 3.81 needs the # escaped and Make 4.3+ keeps that backslash.
+VERSION ?= $(shell v=$$(git describe --always --dirty 2>/dev/null) && echo "$$v" | sed 's/^v//' || cat $(OUT)/.version 2>/dev/null || echo 0.0.0-dev)
 
 # A development QEMU that kido falls back to after $KIDO_QEMU and the one `kido setup` installs
 # (internal/setup.DevQEMU); none by default.
@@ -44,6 +47,14 @@ ifeq ($(HOST_OS)-$(HOST_ARCH)-$(HAVE_VULKAN_HDR),linux-arm64-yes)
 BINARIES      += kido-probe
 BUILD_TARGETS += $(OUT)/kido-probe
 endif
+SIGN_DEP      := build
+KIDO_ENV      := CGO_ENABLED=0 GOOS=$(TARGET_OS) GOARCH=$(TARGET_ARCH)
+HAVE_VMM      := yes
+else ifeq ($(TARGET_OS)-$(TARGET_ARCH)-$(HOST_OS)-$(HOST_ARCH),linux-amd64-linux-amd64)
+# x86_64 hosts run the guest under QEMU TCG. kido-vmm is not a VMM there: it is QEMU's
+# vhost-user-fs backend for live -v mounts (kido-vmm --vhost-user-fs).
+BINARIES      := kido kido-agent kido-vmm
+BUILD_TARGETS := $(OUT)/kido $(OUT)/kido-agent $(OUT)/kido-vmm
 SIGN_DEP      := build
 KIDO_ENV      := CGO_ENABLED=0 GOOS=$(TARGET_OS) GOARCH=$(TARGET_ARCH)
 HAVE_VMM      := yes
@@ -113,6 +124,13 @@ $(OUT)/kido-vmm: $(VMM_LINUX_SOURCES)
 	@mkdir -p $(OUT)
 	cd vmm-linux && $(CARGO) build --release --locked --target aarch64-unknown-linux-musl
 	cp vmm-linux/target/aarch64-unknown-linux-musl/release/kido-vmm $@
+else ifeq ($(TARGET_OS)-$(TARGET_ARCH),linux-amd64)
+$(OUT)/kido-vmm: $(VMM_LINUX_SOURCES)
+	@mkdir -p $(OUT)
+	cd vmm-linux && $(CARGO) build --release --locked
+	cp vmm-linux/target/release/kido-vmm $@
+endif
+ifeq ($(TARGET_OS)-$(TARGET_ARCH),linux-arm64)
 ifeq ($(HOST_OS)-$(HOST_ARCH)-$(HAVE_VULKAN_HDR),linux-arm64-yes)
 $(OUT)/kido-probe: vmm-linux/kido-probe/kido-probe.c vmm-linux/kido-probe/Makefile
 	@mkdir -p $(OUT)

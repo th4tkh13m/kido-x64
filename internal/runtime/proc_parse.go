@@ -7,6 +7,9 @@ import (
 
 const qemuComm = "qemu-system-aarch64"
 
+// qemuX86Comm is the QEMU that runs native x86_64 images.
+const qemuX86Comm = "qemu-system-x86_64"
+
 type procStat struct {
 	pid   int
 	comm  string
@@ -48,7 +51,8 @@ func isVMComm(comm string) bool {
 	if comm == vmmComm {
 		return true
 	}
-	return len(comm) >= 15 && strings.HasPrefix(qemuComm, comm)
+	// the kernel truncates comm to 15 bytes: "qemu-system-aar", "qemu-system-x86"
+	return len(comm) >= 15 && (strings.HasPrefix(qemuComm, comm) || strings.HasPrefix(qemuX86Comm, comm))
 }
 
 func procStatAlive(st procStat, start int64, vmOnly bool) bool {

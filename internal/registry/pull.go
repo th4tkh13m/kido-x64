@@ -145,17 +145,19 @@ func (c *client) resolve(ctx context.Context, ref string) (*manifest, string, er
 		if err := json.Unmarshal(body, &idx); err != nil {
 			return nil, "", fmt.Errorf("index %s: %w", ref, err)
 		}
+		// darwin/arm64 or darwin/amd64 (a native x86_64 image), the host's own first
 		var d *descriptor
 		for i := range idx.Manifests {
 			e := &idx.Manifests[i]
-			if e.MediaType == mediaTypeManifest && e.Platform != nil && e.Platform.OS == "darwin" && e.Platform.Architecture == "arm64" &&
+			if e.MediaType == mediaTypeManifest && e.Platform != nil && e.Platform.OS == "darwin" && KnownOCIArch(e.Platform.Architecture) &&
 				(e.ArtifactType == "" || e.ArtifactType == ArtifactType) {
-				d = e
-				break
+				if d == nil || e.Platform.Architecture == HostOCIArch() && d.Platform.Architecture != HostOCIArch() {
+					d = e
+				}
 			}
 		}
 		if d == nil {
-			return nil, "", fmt.Errorf("%s: no darwin/arm64 kido image in the index", c.r.ref)
+			return nil, "", fmt.Errorf("%s: no darwin/arm64 or darwin/amd64 kido image in the index", c.r.ref)
 		}
 		if !digestRE.MatchString(d.Digest) || d.Size <= 0 || d.Size > maxManifestSize {
 			return nil, "", fmt.Errorf("%s: invalid manifest descriptor in the index", c.r.ref)

@@ -18,7 +18,7 @@ Start with `kido doctor`. Every failed check prints its fix.
 
 - **`Symbol not found` or `image not loaded`**: the tool uses a libSystem function or a `/usr/lib`
   library that KidoDarwin does not have yet. Please open an issue at
-  [kido-sh/darwin](https://github.com/kido-sh/darwin/issues) with the tool and the message.
+  [kido-sh/darwin](https://github.com/th4tkh13m/darwin-x64/issues) with the tool and the message.
 - **A container does not start**: `kido logs --console NAME` shows the guest's serial console
   (QEMU only).
 - **`macOS blocked kido from reaching the VM`**: the Virtualization.framework backend reaches each

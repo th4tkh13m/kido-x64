@@ -35,7 +35,7 @@ func boot(t *testing.T, base string, m engine.Mount) string {
 	if err := Save(dir, []engine.Mount{m}, false); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := QEMUArgs(dir); err != nil {
+	if _, err := QEMUArgs(dir, false); err != nil {
 		t.Fatal(err)
 	}
 	st, _ := load(dir)

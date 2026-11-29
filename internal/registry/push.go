@@ -129,7 +129,7 @@ func Push(ctx context.Context, o PushOptions) (string, string, error) {
 			ArtifactType: ArtifactType,
 			Digest:       digestOf(mb),
 			Size:         int64(len(mb)),
-			Platform:     &platform{Architecture: "arm64", OS: "darwin"},
+			Platform:     &platform{Architecture: OCIArch(ic.Config.Labels), OS: "darwin"},
 		}},
 	})
 	if err != nil {

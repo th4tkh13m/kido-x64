@@ -17,7 +17,7 @@ import (
 const doctorSummary = "Check that this Linux host can run kido containers"
 
 func doctorUsage() string {
-	return "\n\nChecks the Linux arm64 host, KVM, kido-vmm or QEMU, KIDO_HOME, disk space, the local images\n" +
+	return "\n\nChecks the Linux host (arm64 with KVM, or any arch with QEMU TCG), KVM, kido-vmm or QEMU, KIDO_HOME, disk space, the local images\n" +
 		"and the registry credentials, and prints a fix for each problem. Exit status 1 when a check fails."
 }
 
@@ -27,7 +27,7 @@ func doctorPlatformChecks(ctx context.Context, home, backend string, berr error)
 	results := []checkResult{
 		evaluateArchitecture(goruntime.GOARCH, kvm, mode, merr),
 		checkLinux(),
-		checkKVM(kvm, mode, merr),
+		checkKVMForHost(goruntime.GOARCH, kvm, mode, merr),
 		checkBackend(backend, berr, mode, merr),
 	}
 	if berr == nil && backend == "kvm" {
@@ -35,7 +35,26 @@ func doctorPlatformChecks(ctx context.Context, home, backend string, berr error)
 	} else if berr == nil && backend == "qemu" {
 		results = append(results, checkQEMU(ctx, home, mode, merr)...)
 	}
+	if goruntime.GOARCH == "amd64" {
+		q, _ := setup.FindQEMU(home)
+		results = append(results, checkNativeX86(runtime.ProbeNativeX86(q.Path)))
+	}
 	return results
+}
+
+// checkNativeX86 reports whether native x86_64 images (KidoDarwin built for x86_64, label
+// sh.kido.arch=x86_64) can run: they boot with qemu-system-x86_64 and OVMF, under KVM.
+func checkNativeX86(d runtime.NativeX86Diag) checkResult {
+	const name = "Native x86_64"
+	switch {
+	case d.QEMUErr != "":
+		return warn(name, "native x86_64 images cannot run: "+d.QEMUErr, "install qemu-system-x86_64, such as `sudo pacman -S qemu-system-x86`")
+	case d.OVMFErr != "":
+		return warn(name, "native x86_64 images cannot run: "+d.OVMFErr, "install OVMF, such as `sudo pacman -S edk2-ovmf` or `sudo apt install ovmf`")
+	case !d.KVM:
+		return warn(name, "ready, but without /dev/kvm native x86_64 images run under TCG", "give your user access to /dev/kvm")
+	}
+	return pass(name, "KVM with "+d.QEMU+" and "+d.OVMFCode)
 }
 
 func diskMountLabel(dir string, _ *unix.Statfs_t) string {
@@ -44,11 +63,14 @@ func diskMountLabel(dir string, _ *unix.Statfs_t) string {
 
 func evaluateArchitecture(goarch string, kvm runtime.KVMDiag, mode string, modeErr error) checkResult {
 	const name = "Architecture"
-	if goarch != "arm64" {
-		return fail(name, goarch+": kido runs arm64 guests with KVM and needs an arm64 Linux host",
-			"run kido on an arm64 (aarch64) Linux host")
-	}
 	tcg := modeErr == nil && mode == runtime.KVMModeTCG
+	if !runtime.HostKVMCapable(goarch) {
+		if tcg {
+			return pass(name, goarch+" (arm64 guests run under QEMU TCG emulation)")
+		}
+		return fail(name, goarch+": KVM cannot run arm64 guests on this host",
+			"unset KIDO_ACCEL (or set KIDO_ACCEL=tcg) to emulate the arm64 guest with QEMU TCG")
+	}
 	summary := kvm.Plan.Summary()
 	if kvm.PlanErr != nil {
 		detail := fmt.Sprintf("arm64 (%v)", kvm.PlanErr)
@@ -86,6 +108,15 @@ func checkLinux() checkResult {
 		return pass(name, fmt.Sprintf("%s (kernel %s)", osName, rel))
 	}
 	return pass(name, osName)
+}
+
+// checkKVMForHost is checkKVM, except on hosts where KVM cannot run the arm64 guest at all: there
+// /dev/kvm is irrelevant, because the guest always runs under TCG.
+func checkKVMForHost(goarch string, kvm runtime.KVMDiag, mode string, modeErr error) checkResult {
+	if !runtime.HostKVMCapable(goarch) {
+		return pass("KVM", "not used: "+goarch+" hosts emulate the arm64 guest with QEMU TCG")
+	}
+	return checkKVM(kvm, mode, modeErr)
 }
 
 func checkKVM(kvm runtime.KVMDiag, mode string, modeErr error) checkResult {
@@ -196,6 +227,8 @@ func checkQEMU(ctx context.Context, home, mode string, modeErr error) []checkRes
 	tcg := modeErr == nil && mode == runtime.KVMModeTCG
 	if out, err := runFixed(ctx, nil, q.Path, "-accel", "help"); err != nil {
 		results = append(results, warn(accelName, fmt.Sprintf("%s -accel help failed: %v", filepath.Base(q.Path), err), ""))
+	} else if tcg && accelHelpHas(out, "tcg") {
+		results = append(results, pass(accelName, "tcg accelerator supported (software emulation)"))
 	} else if accelHelpHasKVM(out) {
 		results = append(results, pass(accelName, "kvm accelerator supported"))
 	} else if tcg {
@@ -219,9 +252,11 @@ func checkQEMU(ctx context.Context, home, mode string, modeErr error) []checkRes
 	return results
 }
 
-func accelHelpHasKVM(out string) bool {
+func accelHelpHasKVM(out string) bool { return accelHelpHas(out, "kvm") }
+
+func accelHelpHas(out, accel string) bool {
 	for _, line := range strings.Split(out, "\n") {
-		if strings.TrimSpace(line) == "kvm" {
+		if strings.TrimSpace(line) == accel {
 			return true
 		}
 	}

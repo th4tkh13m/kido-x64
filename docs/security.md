@@ -56,7 +56,7 @@
       ssh-keygen -Y verify -f allowed_signers -I kido -n release@kido.sh -s SHA256SUMS.sig < SHA256SUMS
       grep darwin-arm64 SHA256SUMS | shasum -a 256 -c -
 - **The guest's own crypto.** The guest's corecrypto is a fork that nobody has audited (see
-  [kido-sh/darwin](https://github.com/kido-sh/darwin#security)). Do not rely on the guest's system
+  [th4tkh13m/darwin-x64](https://github.com/th4tkh13m/darwin-x64#security)). Do not rely on the guest's system
   crypto library to protect anything. The agent uses Go's own cryptographic code, but the random
   numbers for its keys and nonces come from the guest's system random number generator
   (`arc4random_buf`), which that corecrypto provides.

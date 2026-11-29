@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	goruntime "runtime"
 
 	"github.com/kido-sh/kido/internal/runtime"
 	"github.com/kido-sh/kido/internal/setup"
@@ -15,7 +16,8 @@ const setupSummary = "Pull the base image and check Linux KVM and VMM prerequisi
 func setupUsage() string {
 	return "[OPTIONS]\n\n" +
 		"Pulls the base image " + defaultBaseImage + " as darwin:latest and verifies that /dev/kvm\n" +
-		"and kido-vmm (or system qemu-system-aarch64 and qemu-img) are ready. Running it again downloads nothing."
+		"and kido-vmm (or system qemu-system-aarch64 and qemu-img) are ready. On non-arm64 hosts such as\n" +
+		"x86_64, the arm64 guest runs under QEMU TCG emulation and only QEMU is needed. Running it again downloads nothing."
 }
 
 func setupQEMU(ctx context.Context, home string, _ setup.Release, custom, _ bool) int {
@@ -77,7 +79,7 @@ func setupQEMU(ctx context.Context, home string, _ setup.Release, custom, _ bool
 		}
 	}
 
-	kvm := checkKVM(runtime.ProbeLinuxKVM(), mode, nil)
+	kvm := checkKVMForHost(goruntime.GOARCH, runtime.ProbeLinuxKVM(), mode, nil)
 	switch kvm.status {
 	case checkPass:
 		fmt.Printf("KVM ready: %s\n", kvm.detail)

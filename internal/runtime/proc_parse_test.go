@@ -163,3 +163,16 @@ func TestProcStatAlive(t *testing.T) {
 		})
 	}
 }
+
+func TestIsVMCommX86(t *testing.T) {
+	for _, c := range []string{"qemu-system-aar", "qemu-system-x86", vmmComm} {
+		if !isVMComm(c) {
+			t.Errorf("isVMComm(%q) = false, want true", c)
+		}
+	}
+	for _, c := range []string{"qemu-system-arm", "bash", "qemu"} {
+		if isVMComm(c) {
+			t.Errorf("isVMComm(%q) = true, want false", c)
+		}
+	}
+}

@@ -21,11 +21,19 @@ runs `kido setup`, which pulls the Darwin image. `--image REF` pulls another bas
 
 From source, with Go 1.26 and the Xcode command line tools:
 
-    git clone https://github.com/kido-sh/kido.git
-    cd kido
+    git clone https://github.com/th4tkh13m/kido-x64.git
+    cd kido-x64
     make                          # bin/kido, bin/kido-agent and bin/kido-vmm
     make install PREFIX=~/.local  # signs them ad hoc, installs bin/kido and libexec/kido/
     make dist                     # dist/kido-VERSION-darwin-arm64.tar.gz, install.sh and SHA256SUMS
+
+On Linux, `make` builds for the host's arch. KVM cannot run the arm64 guest on an x86_64 host, so
+there kido runs it with QEMU TCG (`KIDO_BACKEND=qemu`, `KIDO_ACCEL=tcg`, both picked
+automatically), and `bin/kido-vmm` is built only as QEMU's vhost-user-fs backend for live `-v`
+mounts. Under TCG kido also passes XNU `slto_us`/`tlto_us` boot-args that raise its spinlock
+timeouts to 20 s, because a busy host can stall an emulated vCPU far longer than real hardware. Install
+`qemu-system-aarch64` and `qemu-img` from your distribution first; see the README's
+"x86_64 Linux" section.
 
 `kido upgrade` upgrades a kido from the install script or a release tarball. It downloads the
 latest release from GitHub and checks its signature and SHA-256. Then it replaces kido and its
@@ -59,7 +67,7 @@ self-contained, and `kido setup --qemu-url URL-or-FILE --qemu-sha256 HEX` instal
 
 ## Images
 
-The Darwin image comes from [kido-sh/darwin](https://github.com/kido-sh/darwin). Your own images
+The Darwin image comes from [th4tkh13m/darwin-x64](https://github.com/th4tkh13m/darwin-x64). Your own images
 build on it with `FROM darwin`.
 
     kido pull ghcr.io/kido-sh/darwin:26.5             # stored as ghcr.io/kido-sh/darwin:26.5
@@ -174,8 +182,9 @@ ends.
 ## Mounts: `-v` and `--mount type=bind`
 
 `-v HOST:CONTAINER[:ro]` and `--mount type=bind,source=HOST,target=CONTAINER[,readonly]` put a host
-directory or file into the container. On the Virtualization.framework backend, a directory is
-mounted live when the image's guest supports it: the image carries the label
+directory or file into the container. On the Virtualization.framework and Linux KVM backends, and
+on Linux's QEMU backend when kido-vmm is installed (it serves QEMU's vhost-user-fs device), a
+directory is mounted live when the image's guest supports it: the image carries the label
 `sh.kido.virtiofs=1`, as kido's darwin images do. Every other mount is a copy. Live mounts are in
 beta: `--copy-mounts` on `kido run` or `kido create` copies the container's directories instead,
 and `kido inspect` lists each mount of a container with its mode, `live` or `copy`.
@@ -276,7 +285,10 @@ its RUN step.
 |---|---|
 | `KIDO_HOME` | State directory (default `~/.kido`): `qemu/`, `images/`, `containers/`, `networks/` |
 | `KIDO_QEMU` | Absolute path of `qemu-system-aarch64`; overrides what `kido setup` installed |
-| `KIDO_BACKEND` | `vz` (default) or `qemu` |
+| `KIDO_BACKEND` | `vz` (default on macOS) or `qemu`; on Linux `kvm` (default on arm64 hosts with `/dev/kvm`) or `qemu` (default elsewhere, such as x86_64) |
+| `KIDO_QEMU_X86_64` | Absolute path of `qemu-system-x86_64` for native x86_64 images (default: next to the arm64 QEMU, then `PATH`) |
+| `KIDO_OVMF_CODE`, `KIDO_OVMF_VARS` | OVMF firmware and variable-store template for native x86_64 images (default: the distribution's, such as `/usr/share/edk2/x64/OVMF_CODE.4m.fd`) |
+| `KIDO_ACCEL` | Linux only: `auto` (default), `kvm` or `tcg`. `auto` is `kvm` on arm64 hosts and `tcg` (QEMU emulation of the arm64 guest) on x86_64 and other hosts, where `kvm` is an error |
 | `KIDO_VMM` | Path of the `kido-vmm` helper for the vz backend |
 | `KIDO_NO_NOTIFY` | `1` turns off change notifications for live mounts: a change made on the Mac then reaches the container within about a second |
 | `KIDO_DEV_VIRTIOFS` | Development only: comma-separated `NAME=DIR`, `NAME=DIR:ro` or `NAME=DIR:rw` entries that every vz boot from that environment, builds excepted, attaches to the `kido` virtio-fs device. kido neither mounts nor syncs them, any root process in the container can mount them, and the names `m0`, `m1`, ... are kido's own |
@@ -291,7 +303,8 @@ its RUN step.
      |           -drive disk.qcow2 (overlay on the image's disk.img)  -netdev user (NAT, hostfwd)
      |     VZ:   kido-vmm (Virtualization.framework, APFS clone of disk.img, vmnet)
      |-- internal/build: Kidofile builder on top of the engine (RUN in a build VM)
-     |-- internal/mount: -v mounts, live over virtio-fs on VZ or copied through tar disks
+     |-- internal/mount: -v mounts, live over virtio-fs (VZ, KVM, or QEMU + kido-vmm --vhost-user-fs)
+     |                   or copied through tar disks
      |-- internal/registry: OCI push/pull (zstd disk layer, image config, registry credentials)
      '-- internal/setup: QEMU download, verify, unpack, sign; kido doctor
             |

@@ -16,6 +16,7 @@ mod pci;
 mod pl011;
 mod pl031;
 mod snapshot;
+mod vhost_user_fs;
 mod virtio;
 
 use std::fs::{self, OpenOptions};
@@ -754,6 +755,10 @@ fn run_vm(_cfg: CliConfig) -> Result<(), String> {
 
 fn main() {
     let raw_args: Vec<String> = std::env::args().collect();
+    // Not a VM: a vhost-user virtio-fs backend for QEMU, which any host arch can run.
+    if raw_args.get(1).map(String::as_str) == Some("--vhost-user-fs") {
+        std::process::exit(vhost_user_fs::main(&raw_args[2..]));
+    }
     if raw_args.len() == 2 && raw_args[1] == "--version" {
         println!("kido-vmm {}", env!("CARGO_PKG_VERSION"));
         return;

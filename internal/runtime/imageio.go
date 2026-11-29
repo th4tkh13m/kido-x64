@@ -117,6 +117,15 @@ type ociBlob struct {
 }
 
 // ociSaved is one image ready to be written to an archive.
+// savedArch is the OCI architecture of a saved image's config blob.
+func savedArch(config []byte) string {
+	var c struct {
+		Config engine.ImageConfig `json:"config"`
+	}
+	_ = json.Unmarshal(config, &c)
+	return registry.OCIArch(c.Config.Labels)
+}
+
 type ociSaved struct {
 	ref      imageref.Ref
 	manifest []byte
@@ -311,7 +320,7 @@ func ociWrite(ctx context.Context, w io.Writer, imgs []*ociSaved) error {
 			ArtifactType: registry.ArtifactType,
 			Digest:       ociDigest(s.manifest),
 			Size:         int64(len(s.manifest)),
-			Platform:     &ociPlatform{Architecture: "arm64", OS: "darwin"},
+			Platform:     &ociPlatform{Architecture: savedArch(s.config), OS: "darwin"},
 			Annotations:  map[string]string{ociAnnotationImageName: s.ref.String(), ociAnnotationRefName: s.ref.Tag},
 		})
 	}
@@ -587,8 +596,8 @@ func (a *ociArchive) image(d ociDescriptor) (ociLoad, error) {
 	if d.MediaType != ociMediaTypeManifest || (d.ArtifactType != "" && d.ArtifactType != registry.ArtifactType) {
 		return l, fmt.Errorf("not a kido image (media type %s, artifact type %s)", ociQuote(d.MediaType), ociQuote(d.ArtifactType))
 	}
-	if p := d.Platform; p != nil && (p.OS != "darwin" || p.Architecture != "arm64") {
-		return l, fmt.Errorf("platform %s/%s, want darwin/arm64", ociQuote(p.OS), ociQuote(p.Architecture))
+	if p := d.Platform; p != nil && (p.OS != "darwin" || !registry.KnownOCIArch(p.Architecture)) {
+		return l, fmt.Errorf("platform %s/%s, want darwin/arm64 or darwin/amd64", ociQuote(p.OS), ociQuote(p.Architecture))
 	}
 	name := d.Annotations[ociAnnotationImageName]
 	if name == "" || len(name) > 400 {

@@ -53,8 +53,12 @@ func TestLiveSharesDirectoriesOnly(t *testing.T) {
 			t.Fatalf("live mount %s was packed: %v", i, err)
 		}
 	}
-	if _, err := QEMUArgs(dir); err == nil || !strings.Contains(err.Error(), "needs the vz backend") {
+	if _, err := QEMUArgs(dir, false); err == nil || !strings.Contains(err.Error(), "is shared live") {
 		t.Fatalf("QEMUArgs with live mounts: %v", err)
+	}
+	// With vhost-user-fs the caller attaches the shares, so QEMUArgs only packs the copied mounts.
+	if _, err := QEMUArgs(dir, true); err != nil {
+		t.Fatalf("QEMUArgs with live mounts and liveFS: %v", err)
 	}
 }
 
@@ -255,7 +259,7 @@ func TestQEMURefusesLiveEvenWithoutItsSource(t *testing.T) {
 	src := t.TempDir()
 	dir := liveContainer(t, true, engine.Mount{Source: src, Target: "/data"})
 	os.Remove(src)
-	if _, err := QEMUArgs(dir); err == nil || !strings.Contains(err.Error(), "needs the vz backend") {
+	if _, err := QEMUArgs(dir, false); err == nil || !strings.Contains(err.Error(), "is shared live") {
 		t.Fatalf("QEMUArgs: %v", err)
 	}
 }

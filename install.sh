@@ -92,11 +92,13 @@ main() {
 	Linux)
 		case $(uname -m) in
 		aarch64 | arm64) target=linux-arm64 ;;
-		*) die "kido needs an arm64 (aarch64) Linux host, got: $(uname -m)" ;;
+		# x86_64 hosts run the arm64 Darwin guest under QEMU TCG emulation (no kido-vmm).
+		x86_64 | amd64) target=linux-amd64 ;;
+		*) die "kido needs an arm64 (aarch64) or x86_64 Linux host, got: $(uname -m)" ;;
 		esac
 		;;
 	*)
-		die "kido runs on macOS (arm64) and Linux (arm64) only, got: $host_os"
+		die "kido runs on macOS (arm64) and Linux (arm64, x86_64) only, got: $host_os"
 		;;
 	esac
 	[ "$(id -u)" != 0 ] || die "run this as your own user, not root: kido needs no sudo"

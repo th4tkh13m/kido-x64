@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	goruntime "runtime"
 	"strings"
 	"testing"
 
@@ -71,6 +72,20 @@ func TestEvaluateArchitectureRK3588(t *testing.T) {
 	rNonARM := evaluateArchitecture("amd64", diagFor(testRK3588CPUs(), ""), runtime.KVMModeKVM, nil)
 	if rNonARM.status != checkFail {
 		t.Fatalf("non-arm64: got %+v, want FAIL", rNonARM)
+	}
+	rNonARMTCG := evaluateArchitecture("amd64", diagFor(testRK3588CPUs(), ""), runtime.KVMModeTCG, nil)
+	if rNonARMTCG.status != checkPass || !strings.Contains(rNonARMTCG.detail, "TCG") {
+		t.Fatalf("non-arm64 under TCG: got %+v, want PASS", rNonARMTCG)
+	}
+}
+
+func TestCheckKVMForNonARMHost(t *testing.T) {
+	r := checkKVMForHost("amd64", runtime.KVMDiag{}, runtime.KVMModeTCG, nil)
+	if r.status != checkPass || !strings.Contains(r.detail, "not used") {
+		t.Fatalf("amd64 KVM check: got %+v, want PASS (not used)", r)
+	}
+	if !accelHelpHas("Accelerators supported in QEMU binary:\ntcg\n", "tcg") || accelHelpHasKVM("tcg\n") {
+		t.Fatal("accelHelpHas misparses `-accel help` output")
 	}
 }
 
@@ -150,6 +165,9 @@ func TestCheckBackendAndKVMModes(t *testing.T) {
 }
 
 func TestProbeLinuxKVMParity(t *testing.T) {
+	if !runtime.HostKVMCapable(goruntime.GOARCH) {
+		t.Skipf("KVM cannot run the arm64 guest on a %s host; auto selects TCG there", goruntime.GOARCH)
+	}
 	t.Setenv("KIDO_KVM_CPUS", "")
 	t.Setenv("KIDO_ACCEL", "")
 	diag := runtime.ProbeLinuxKVM()

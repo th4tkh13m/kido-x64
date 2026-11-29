@@ -51,15 +51,30 @@ func TestParseKVMMode(t *testing.T) {
 		{"unknown", "", true},
 	}
 	for _, tc := range cases {
-		got, err := ParseKVMMode(tc.raw)
+		got, err := parseKVMMode(tc.raw, "arm64")
 		if tc.wantErr {
 			if err == nil {
-				t.Errorf("ParseKVMMode(%q) succeeded, want error", tc.raw)
+				t.Errorf("parseKVMMode(%q, arm64) succeeded, want error", tc.raw)
 			}
 			continue
 		}
 		if err != nil || got != tc.want {
-			t.Errorf("ParseKVMMode(%q) = %q, %v; want %q, nil", tc.raw, got, err, tc.want)
+			t.Errorf("parseKVMMode(%q, arm64) = %q, %v; want %q, nil", tc.raw, got, err, tc.want)
+		}
+	}
+}
+
+// TestParseKVMModeNonARMHost covers x86_64 hosts: KVM cannot run the arm64 guest there, so auto
+// falls back to TCG and an explicit kvm is an error.
+func TestParseKVMModeNonARMHost(t *testing.T) {
+	for _, raw := range []string{"", "auto", " AUTO ", "tcg"} {
+		if got, err := parseKVMMode(raw, "amd64"); err != nil || got != KVMModeTCG {
+			t.Errorf("parseKVMMode(%q, amd64) = %q, %v; want %q, nil", raw, got, err, KVMModeTCG)
+		}
+	}
+	for _, raw := range []string{"kvm", " KVM ", "hvf"} {
+		if _, err := parseKVMMode(raw, "amd64"); err == nil {
+			t.Errorf("parseKVMMode(%q, amd64) succeeded, want error", raw)
 		}
 	}
 
@@ -86,7 +101,7 @@ func TestLinuxQEMUAccelConfig(t *testing.T) {
 	}
 
 	tcgArgs, tcgTimeout := linuxQEMUAccelConfig(KVMModeTCG)
-	wantTCG := []string{"-machine", "virt,gic-version=3", "-accel", "tcg,thread=multi", "-cpu", "max"}
+	wantTCG := []string{"-machine", "virt,gic-version=3", "-accel", "tcg,thread=multi", "-cpu", "max,pauth-impdef=on"}
 	if !slices.Equal(tcgArgs, wantTCG) || tcgTimeout != 120*time.Second {
 		t.Fatalf("TCG config = %v, %v; want %v, 120s", tcgArgs, tcgTimeout, wantTCG)
 	}

@@ -30,7 +30,12 @@ const (
 )
 
 type qemuLaunch struct {
-	machineArgs  []string
+	machineArgs []string
+	// x86 boots a native x86_64 guest: binary is qemu-system-x86_64, OVMF boots the disk's ESP and
+	// the boot-args reach the loader through fw_cfg (boot-args.fw) rather than -append
+	x86          bool
+	binary       string
+	bootArgs     []string // extra XNU boot-args for this accelerator
 	readyTimeout time.Duration
 	start        func(*exec.Cmd) error
 }
@@ -63,6 +68,10 @@ func (r *Runtime) prepare(ctx context.Context, opts engine.CreateOptions) (*Info
 	}
 	if opts.Name != "" && !ValidName(opts.Name) {
 		return nil, fmt.Errorf("invalid container name %q: must match %s", opts.Name, nameRE)
+	}
+	arch := imageArch(img.Config.Labels)
+	if arch == archX86_64 && r.Backend != backendQEMU {
+		return nil, fmt.Errorf("image %s is a native x86_64 image, which runs on the qemu backend: set KIDO_BACKEND=qemu", ref)
 	}
 	cpus, err := resolveQEMUCPUs(opts.CPUs, r.Backend)
 	if err != nil {
@@ -146,6 +155,9 @@ func (r *Runtime) prepare(ctx context.Context, opts engine.CreateOptions) (*Info
 	info, err := r.allocate(opts.Name, func(info *Info) error {
 		info.Image = ref.String()
 		info.RootUUID = img.RootUUID
+		if arch == archX86_64 {
+			info.GuestArch = archX86_64
+		}
 		info.Ports = ports
 		info.Network = opts.Network
 		info.CPUs = opts.CPUs
@@ -169,7 +181,8 @@ func (r *Runtime) prepare(ctx context.Context, opts engine.CreateOptions) (*Info
 		return nil, err
 	}
 	dir := r.dir(info.ID)
-	live := (info.Backend == backendVZ || info.Backend == backendKVM) && img.Config.Labels[mount.LiveLabel] == "1" && !opts.CopyMounts
+	liveBackend := info.Backend == backendVZ || info.Backend == backendKVM || (info.Backend == backendQEMU && qemuLiveFS())
+	live := liveBackend && img.Config.Labels[mount.LiveLabel] == "1" && !opts.CopyMounts
 	if err := mount.Save(dir, opts.Mounts, live); err != nil {
 		if idRE.MatchString(info.ID) {
 			os.RemoveAll(dir)
@@ -333,7 +346,12 @@ func (r *Runtime) boot(ctx context.Context, info *Info) error {
 	if r.QEMUErr != nil {
 		return r.QEMUErr
 	}
-	launch, err := prepareQEMUBoot(info.CPUs)
+	var launch *qemuLaunch
+	if info.GuestArch == archX86_64 {
+		launch, err = prepareQEMUBootX86(r.dir(info.ID), r.QEMU)
+	} else {
+		launch, err = prepareQEMUBoot(info.CPUs)
+	}
 	if err != nil {
 		return err
 	}
@@ -346,7 +364,7 @@ func (r *Runtime) boot(ctx context.Context, info *Info) error {
 		return err
 	}
 	dir := r.dir(info.ID)
-	for _, f := range []string{"qemu.pid", "monitor.sock", "agent.port", "console.log.1", "qemu.cfg"} {
+	for _, f := range []string{"qemu.pid", "monitor.sock", "agent.port", "console.log.1", "qemu.cfg", qemuFwCfgArgs} {
 		os.Remove(filepath.Join(dir, f))
 	}
 	for _, f := range []string{"console.log", "qemu.log"} {
@@ -377,26 +395,53 @@ func (r *Runtime) boot(ctx context.Context, info *Info) error {
 		"ext4-uuid=" + info.RootUUID,
 		"kido_ip=10.0.2.15", "kido_gw=10.0.2.2", "kido_dns=10.0.2.3",
 		"kido_time=" + strconv.FormatInt(time.Now().Unix(), 10),
-	}, authArgs...), " ")
+	}, append(launch.bootArgs, authArgs...)...), " ")
 	// The boot-args hold the boot secret: QEMU reads them from a 0600 file, never from its argv.
 	if len(bootArgs) > 1023 || strings.ContainsAny(bootArgs, "\"\n") {
 		return fmt.Errorf("boot-args cannot go into a QEMU config file: %d bytes", len(bootArgs))
 	}
-	if err := writeFileAtomic(filepath.Join(dir, "qemu.cfg"), []byte("[machine]\n  append = \""+bootArgs+"\"\n")); err != nil {
+	if launch.x86 {
+		// OVMF has no -append: the loader reads these from fw_cfg's opt/sh.kido/boot-args
+		if err := writeFileAtomic(filepath.Join(dir, qemuFwCfgArgs), []byte(bootArgs)); err != nil {
+			return err
+		}
+	} else if err := writeFileAtomic(filepath.Join(dir, "qemu.cfg"), []byte("[machine]\n  append = \""+bootArgs+"\"\n")); err != nil {
 		return err
 	}
-	margs, err := mount.QEMUArgs(dir)
+	margs, err := mount.QEMUArgs(dir, qemuLiveFS())
 	if err != nil {
 		return err
 	}
+	shares, err := mount.Shares(dir)
+	if err != nil {
+		return err
+	}
+	stopFS := func() {}
+	if len(shares) > 0 {
+		// Live -v mounts: kido-vmm serves them over vhost-user-fs, which needs guest RAM in
+		// shared memory it can map.
+		fsArgs, stop, err := startQEMUFS(dir, shares)
+		if err != nil {
+			return err
+		}
+		stopFS = stop
+		margs = append(margs, "-object", fmt.Sprintf("memory-backend-memfd,id=kidomem,size=%dM,share=on", info.MemoryMB),
+			"-machine", "memory-backend=kidomem")
+		margs = append(margs, fsArgs...)
+	}
 	args := qemuBootArgs(launch, info, imgDir, netdev, margs)
-	cmd := exec.Command(r.QEMU, args...)
+	qemuBin := r.QEMU
+	if launch.binary != "" {
+		qemuBin = launch.binary
+	}
+	cmd := exec.Command(qemuBin, args...)
 	cmd.Dir = dir
 	cmd.Stdout = console
 	cmd.Stderr = qlog
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	if err := launch.start(cmd); err != nil {
-		return fmt.Errorf("start %s: %w", r.QEMU, err)
+		stopFS()
+		return fmt.Errorf("start %s: %w", qemuBin, err)
 	}
 	exited := make(chan struct{})
 	go func() {
@@ -423,6 +468,7 @@ func (r *Runtime) boot(ctx context.Context, info *Info) error {
 
 	err = r.waitAgentTimeout(ctx, info.ID, agentPort, exited, launch.readyTimeout)
 	os.Remove(filepath.Join(dir, "qemu.cfg"))
+	os.Remove(filepath.Join(dir, qemuFwCfgArgs))
 	if err == nil {
 		if err = mount.Populate(ctx, dir, r.mountGuest(info.ID)); err == nil {
 			return nil
@@ -458,9 +504,24 @@ func (r *Runtime) boot(ctx context.Context, info *Info) error {
 	return errors.New(Sanitize(msg))
 }
 
+// qemuFwCfgArgs holds a native x86_64 guest's boot-args (with the boot secret) until its agent answers.
+const qemuFwCfgArgs = "boot-args.fw"
+
 func qemuBootArgs(launch *qemuLaunch, info *Info, imgDir, netdev string, mountArgs []string) []string {
 	args := make([]string, 0, len(launch.machineArgs)+24+len(mountArgs))
 	args = append(args, launch.machineArgs...)
+	if launch.x86 {
+		// OVMF boots xnu-loader from the disk's ESP; the image's kernel and initrd are not used
+		args = append(args,
+			"-smp", strconv.Itoa(info.CPUs), "-m", strconv.Itoa(info.MemoryMB),
+			"-drive", "if=none,id=root,file=disk.qcow2,format=qcow2", "-device", "virtio-blk-pci,drive=root",
+			"-netdev", netdev, "-device", "virtio-net-pci,netdev=net0,romfile=",
+			"-display", "none", "-serial", "stdio",
+			"-monitor", "unix:monitor.sock,server=on,wait=off",
+			"-pidfile", "qemu.pid", "-no-reboot",
+		)
+		return append(args, mountArgs...)
+	}
 	args = append(args,
 		"-smp", strconv.Itoa(info.CPUs), "-m", strconv.Itoa(info.MemoryMB),
 		"-kernel", filepath.Join(imgDir, "kernel"), "-initrd", filepath.Join(imgDir, "initrd.cpio"),

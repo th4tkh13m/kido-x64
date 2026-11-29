@@ -1,6 +1,7 @@
 # kido
 
-kido runs macOS command-line tools in small Darwin VMs on Apple Silicon Macs and ARM64 Linux hosts.
+kido runs macOS command-line tools in small Darwin VMs on Apple Silicon Macs and ARM64 Linux hosts,
+and on x86_64 Linux hosts, natively with an x86_64 Darwin image or by emulating the arm64 one.
 `kido run` starts a container, `kido build` makes an image and `kido push` shares it. Each container
 boots a real Darwin kernel (XNU) in around a second.
 
@@ -29,8 +30,42 @@ The script installs kido into `~/.local` and checks the release's signature. The
 
 With Homebrew, run `brew install kido-sh/tap/kido` and then `kido setup`.
 
-`kido upgrade` installs the latest release. Homebrew users run `brew upgrade kido` instead. To build
-kido from source, see [docs/usage.md](docs/usage.md#install).
+### x86_64 Linux
+
+kido runs two kinds of Darwin image on an x86_64 Linux host:
+
+- **Native x86_64** (recommended): KidoDarwin built for x86_64 from
+  [darwin-x64](https://github.com/th4tkh13m/darwin-x64), an x86_64 XNU kernel and userland that run
+  macOS x86_64 command-line tools. kido boots it with `qemu-system-x86_64` and OVMF under KVM, as
+  fast as the arm64 image on Apple Silicon (`kido run` of one command takes about 2.5 s).
+- **arm64**, the published `ghcr.io/kido-sh/darwin`, under QEMU's TCG emulator: macOS arm64 tools,
+  several times slower. kido picks QEMU and TCG for it by itself.
+
+```sh
+sudo pacman -S qemu-system-x86 edk2-ovmf qemu-system-aarch64 qemu-img go   # Arch, CachyOS
+sudo apt install qemu-system-x86 ovmf qemu-system-arm qemu-utils golang-go # Debian, Ubuntu
+
+git clone https://github.com/th4tkh13m/kido-x64.git && cd kido-x64
+make                              # bin/kido, bin/kido-agent and bin/kido-vmm for linux/amd64
+make install PREFIX=~/.local
+kido doctor                       # Native x86_64: KVM with qemu-system-x86_64 and OVMF
+
+# the native image, built with Nix from darwin-x64
+git clone https://github.com/th4tkh13m/darwin-x64.git && cd darwin-x64
+nix build .#oci-x86_64 && tar -C result -cf darwin-x86_64.tar . && kido load -i darwin-x86_64.tar
+kido run --rm darwin uname -m     # x86_64
+```
+
+A native image carries the label `sh.kido.arch=x86_64` (and the OCI platform `darwin/amd64`); kido
+then boots it with `qemu-system-x86_64 -machine q35 -accel kvm -cpu host`, OVMF from the usual
+distribution paths (or `KIDO_OVMF_CODE` and `KIDO_OVMF_VARS`), and hands the boot-args to the loader
+through QEMU's fw_cfg. Builds keep the label, and `kido push`/`pull`/`save`/`load` carry the
+platform, a pull preferring the host's own architecture when an index has both.
+
+On both kinds `-v` mounts are live: kido-vmm here is not a VMM but QEMU's vhost-user-fs backend
+(`kido-vmm --vhost-user-fs`), serving kido's own virtio-fs. Without kido-vmm, or with
+`--copy-mounts`, files are copied in and out. Metal GPU acceleration needs kido-vmm's arm64 KVM VMM
+and is not available on x86_64 hosts. `kl`'s package repository publishes arm64 packages only.
 
 ## Examples
 
@@ -85,7 +120,7 @@ $ kido pull ghcr.io/YOUR-NAME/yq
 Each container is its own small VM, with its own kernel, memory and disk. On macOS, kido starts it
 with Apple's Virtualization.framework. On ARM64 Linux, kido uses its built-in KVM VMM with no QEMU
 required. Set `KIDO_BACKEND=qemu` to use QEMU instead. The system inside is
-[KidoDarwin](https://github.com/kido-sh/darwin). It has Apple's open-source XNU kernel, launchd and
+[KidoDarwin](https://github.com/th4tkh13m/darwin-x64). It has Apple's open-source XNU kernel, launchd and
 a small set of Unix tools. A small agent in the VM runs your commands. kido talks to it over an
 encrypted and authenticated channel. [docs/security.md](docs/security.md) explains how.
 
@@ -94,7 +129,7 @@ encrypted and authenticated channel. [docs/security.md](docs/security.md) explai
 - macOS arm64 command-line tools run unchanged, if KidoDarwin has the functions and libraries they
   use. Universal binaries run their arm64 part.
 - Some tools still stop at launch with `Symbol not found` or `image not loaded`. Please
-  [open an issue](https://github.com/kido-sh/darwin/issues) with the tool's name.
+  [open an issue](https://github.com/th4tkh13m/darwin-x64/issues) with the tool's name.
 - Apple's own binaries do not run, because they are built for arm64e.
 - Tools built only for x86_64 do not run, because there is no Rosetta. GUI apps do not run either.
 - `-v` mounts a directory live on both macOS (Virtualization.framework) and ARM64 Linux (built-in
@@ -135,7 +170,7 @@ Run `kido doctor`. Every failed check prints its fix.
 
 kido is licensed under the Apache License 2.0. See [LICENSE](LICENSE). The Darwin image and QEMU
 are separate downloads with their own licenses. The image's licenses are listed in
-[KidoDarwin's LICENSING.md](https://github.com/kido-sh/darwin/blob/main/LICENSING.md). QEMU is
+[KidoDarwin's LICENSING.md](https://github.com/th4tkh13m/darwin-x64/blob/main/LICENSING.md). QEMU is
 licensed under the GNU General Public License, version 2.
 
 ## Acknowledgements
