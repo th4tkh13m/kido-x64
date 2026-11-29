@@ -15,8 +15,11 @@ func vmnetSupported() error {
 }
 
 func gpuSupported(backend, gpuWorker string) error {
-	if backend != backendKVM {
-		return errors.New("--gpu on Linux requires the kvm backend")
+	if backend != backendKVM && backend != backendQEMU {
+		return errors.New("--gpu on Linux requires the kvm or qemu backend")
+	}
+	if backend == backendQEMU && VMMPath() == "" {
+		return errors.New("--gpu on the qemu backend needs kido-vmm (its --vhost-user-metal backend): install it next to kido or in ../libexec/kido, or set KIDO_VMM")
 	}
 	if gpuWorker != "" {
 		if !isExecutableRegularFile(gpuWorker) {

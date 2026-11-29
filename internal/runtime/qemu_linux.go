@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	goruntime "runtime"
+	"strconv"
 	"syscall"
 	"time"
 
@@ -90,27 +91,68 @@ func prepareQEMUBoot(cpus int) (*qemuLaunch, error) {
 // arch it is built for, serves them to QEMU's vhost-user-fs-pci device.
 func qemuLiveFS() bool { return VMMPath() != "" }
 
-// startQEMUFS starts `kido-vmm --vhost-user-fs` in dir for shares and waits for its socket. It
-// returns QEMU's arguments for the device (tag "kido", which the guest mounts as kido:NAME) and a
-// function that stops the backend; the backend also exits by itself when QEMU closes the socket.
+// startQEMUFS starts kido-vmm's vhost-user virtio-fs backend for shares and returns QEMU's arguments
+// for the device: tag "kido", which the guest mounts as kido:NAME.
 func startQEMUFS(dir string, shares []mount.Share) ([]string, func(), error) {
-	vmm := VMMPath()
-	if vmm == "" {
-		return nil, nil, errors.New("live mounts on the qemu backend need kido-vmm: install it next to kido or in ../libexec/kido, set KIDO_VMM, or use --copy-mounts")
-	}
-	const sock = "fs.sock"
-	os.Remove(filepath.Join(dir, sock))
-	logf, err := os.OpenFile(filepath.Join(dir, "vhostfs.log"), os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
+	stop, err := startVhostBackend(dir, "fs", append([]string{"--vhost-user-fs", "--socket", "fs.sock"}, mount.ShareArgs(shares)...), nil)
 	if err != nil {
 		return nil, nil, err
 	}
+	return []string{"-chardev", "socket,id=kidofs,path=fs.sock", "-device", "vhost-user-fs-pci,chardev=kidofs,tag=kido"}, stop, nil
+}
+
+// qemuGPUDefaultMB is the GPU shared memory of a QEMU container without --gpu-memory: OVMF places
+// the region's BAR below 4 GiB, where it has to fit.
+const qemuGPUDefaultMB = 256
+
+// startQEMUMetal starts kido-vmm's vhost-user virtio-metal backend (kido's Metal device over
+// kido-vk-worker) and returns QEMU's arguments for its device: the generic vhost-user device with
+// two queues, 64-byte config, and VIRTIO Shared Memory Region 0 as the GPU shared memory. QEMU only
+// accepts virtio IDs it can name, so QEMU containers present kido's Metal device as virtio ID 30
+// (PCI 1af4:105e), which the guest's VirtioMetal kext matches as well as kido-vmm's 1af4:1090.
+func startQEMUMetal(dir string, info *Info) ([]string, func(), error) {
+	mb := info.GPUMemoryMB
+	if mb == 0 {
+		mb = qemuGPUDefaultMB
+	}
+	args := []string{"--vhost-user-metal", "--socket", "metal.sock", "--gpu-memory", strconv.Itoa(mb)}
+	if info.GPUTrace != "" {
+		args = append(args, "--gpu-trace", info.GPUTrace)
+	}
+	var env []string
+	if info.GPUWorker != "" {
+		env = append(env, "KIDO_METAL_WORKER="+info.GPUWorker)
+	}
+	stop, err := startVhostBackend(dir, "metal", args, env)
+	if err != nil {
+		return nil, nil, err
+	}
+	return []string{"-chardev", "socket,id=kidometal,path=metal.sock",
+		"-device", "vhost-user-test-device-pci,chardev=kidometal,virtio-id=30,num_vqs=2,vq_size=128,config_size=64"}, stop, nil
+}
+
+// startVhostBackend starts kido-vmm with args in dir (logging to vhost<name>.log) and waits for its
+// socket <name>.sock. The backend also exits by itself when QEMU closes the socket.
+func startVhostBackend(dir, name string, args, env []string) (func(), error) {
+	vmm := VMMPath()
+	if vmm == "" {
+		return nil, fmt.Errorf("the qemu backend's %s device needs kido-vmm: install it next to kido or in ../libexec/kido, set KIDO_VMM, or use --copy-mounts for -v", name)
+	}
+	sock := name + ".sock"
+	logName := "vhost" + name + ".log"
+	os.Remove(filepath.Join(dir, sock))
+	logf, err := os.OpenFile(filepath.Join(dir, logName), os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
+	if err != nil {
+		return nil, err
+	}
 	defer logf.Close()
-	cmd := exec.Command(vmm, append([]string{"--vhost-user-fs", "--socket", sock}, mount.ShareArgs(shares)...)...)
+	cmd := exec.Command(vmm, args...)
 	cmd.Dir = dir
+	cmd.Env = append(os.Environ(), env...)
 	cmd.Stdout, cmd.Stderr = logf, logf
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	if err := cmd.Start(); err != nil {
-		return nil, nil, fmt.Errorf("start %s --vhost-user-fs: %w", vmm, err)
+		return nil, fmt.Errorf("start %s %s: %w", vmm, args[0], err)
 	}
 	exited := make(chan struct{})
 	go func() {
@@ -118,22 +160,22 @@ func startQEMUFS(dir string, shares []mount.Share) ([]string, func(), error) {
 		close(exited)
 	}()
 	stop := func() { cmd.Process.Kill() }
-	deadline := time.Now().Add(5 * time.Second)
+	// a Metal backend first starts kido-vk-worker and asks it about the GPU
+	deadline := time.Now().Add(15 * time.Second)
 	for {
 		if _, err := os.Stat(filepath.Join(dir, sock)); err == nil {
-			break
+			return stop, nil
 		}
 		select {
 		case <-exited:
-			return nil, nil, fmt.Errorf("kido-vmm --vhost-user-fs exited: %s", tail(filepath.Join(dir, "vhostfs.log"), 5))
+			return nil, fmt.Errorf("kido-vmm %s exited: %s", args[0], tail(filepath.Join(dir, logName), 5))
 		case <-time.After(10 * time.Millisecond):
 		}
 		if time.Now().After(deadline) {
 			stop()
-			return nil, nil, errors.New("kido-vmm --vhost-user-fs did not create its socket within 5s")
+			return nil, fmt.Errorf("kido-vmm %s did not create its socket within 15s", args[0])
 		}
 	}
-	return []string{"-chardev", "socket,id=kidofs,path=" + sock, "-device", "vhost-user-fs-pci,chardev=kidofs,tag=kido"}, stop, nil
 }
 
 // ovmfPairs are where distributions put OVMF's code and the matching variable store template.

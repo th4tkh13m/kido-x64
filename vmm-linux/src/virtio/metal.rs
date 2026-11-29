@@ -1186,6 +1186,62 @@ impl VirtioMetal {
         }))
     }
 
+    /// The device configuration space the guest reads (from the worker's GET_DEVICE_INFO).
+    pub fn device_config(&self) -> [u8; KMTL_DEV_CFG_LEN] {
+        self.dev_config
+    }
+
+    /// The GPU shared memory's memfd, which a vhost-user front-end maps into the guest.
+    #[cfg(target_os = "linux")]
+    pub fn shm_fd(&self) -> i32 {
+        self.shm.fd
+    }
+
+    /// One guest request answered on the calling thread, for the vhost-user backend: the response
+    /// header followed by its payload, or an error response.
+    pub fn rpc_sync(&self, req_hdr: &[u8; KMTL_REQ_HDR_LEN], payload: &[u8], out_cap: u32) -> Vec<u8> {
+        if read_u32_le(req_hdr, 8) >= 0xFFFF_0000 {
+            return make_error_resp(KMTL_ERR_UNSUPP).to_vec();
+        }
+        let mut guard = self.sock.lock().unwrap();
+        let Some(sock) = guard.as_mut() else {
+            return make_error_resp(KMTL_ERR_IO).to_vec();
+        };
+        let start = trace_now_ns();
+        match exchange_frame(sock, KMTL_FRAME_GUEST_RPC, req_hdr, payload, out_cap) {
+            Ok((resp_hdr, extra)) => {
+                if let Some(t) = self.tracer.lock().unwrap().as_mut() {
+                    t.record_rpc(req_hdr, payload, &resp_hdr, &extra, start, trace_now_ns());
+                }
+                let mut out = Vec::with_capacity(KMTL_RESP_HDR_LEN + extra.len());
+                out.extend_from_slice(&resp_hdr);
+                out.extend_from_slice(&extra);
+                out
+            }
+            Err(e) => {
+                eprintln!("kido-vmm: metal worker RPC I/O error: {e}");
+                *guard = None;
+                make_error_resp(KMTL_ERR_IO).to_vec()
+            }
+        }
+    }
+
+    /// Tells the worker the guest reset the device, so it drops that guest's GPU objects.
+    pub fn reset_sync(&self) {
+        let mut guard = self.sock.lock().unwrap();
+        if let Some(sock) = guard.as_mut() {
+            let mut req = [0u8; KMTL_REQ_HDR_LEN];
+            req[0..4].copy_from_slice(&KMTL_MAGIC.to_le_bytes());
+            req[4..8].copy_from_slice(&KMTL_PROTO_VERSION.to_le_bytes());
+            if exchange_frame(sock, KMTL_FRAME_VMM_RESET, &req, &[], 0).is_err() {
+                *guard = None;
+            }
+        }
+        if let Some(t) = self.tracer.lock().unwrap().as_mut() {
+            t.on_reset();
+        }
+    }
+
     pub fn shm_backing(&self) -> Arc<ShmBacking> {
         Arc::clone(&self.shm)
     }

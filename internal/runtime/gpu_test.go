@@ -53,8 +53,15 @@ func TestPrepareGPUValidation(t *testing.T) {
 		t.Fatalf("expected --gpu-trace requires --gpu error, got %v", err)
 	}
 
-	// --gpu on QEMU must fail cleanly.
-	if _, err := rQEMU.prepare(ctx, engine.CreateOptions{Image: "darwin", GPU: true}); err == nil || !strings.Contains(err.Error(), "vz backend") {
+	// --gpu on QEMU: macOS refuses it; Linux serves it through kido-vmm's vhost-user-metal backend,
+	// so without a kido-vmm it fails naming that.
+	t.Setenv("KIDO_VMM", "")
+	_, err := rQEMU.prepare(ctx, engine.CreateOptions{Image: "darwin", GPU: true})
+	if goruntime.GOOS == "linux" {
+		if VMMPath() == "" && (err == nil || !strings.Contains(err.Error(), "kido-vmm")) {
+			t.Fatalf("expected a kido-vmm error for --gpu on qemu, got %v", err)
+		}
+	} else if err == nil || !strings.Contains(err.Error(), "vz backend") {
 		t.Fatalf("expected backend error on qemu, got %v", err)
 	}
 

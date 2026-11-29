@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	goruntime "runtime"
 	"strconv"
 	"strings"
 	"syscall"
@@ -94,11 +95,11 @@ func (r *Runtime) prepare(ctx context.Context, opts engine.CreateOptions) (*Info
 		return nil, errors.New("--gpu-trace requires --gpu")
 	}
 	if opts.GPU {
-		if r.Backend != backendVZ && r.Backend != backendKVM {
-			return nil, errors.New("--gpu requires the vz backend on macOS 27+ or the kvm backend on Linux")
+		if r.Backend != backendVZ && r.Backend != backendKVM && !(r.Backend == backendQEMU && goruntime.GOOS == "linux") {
+			return nil, errors.New("--gpu requires the vz backend on macOS 27+, or the kvm or qemu backend on Linux")
 		}
-		if opts.GPUWorker != "" && r.Backend != backendKVM {
-			return nil, errors.New("--gpu-worker is only supported on Linux with the kvm backend")
+		if opts.GPUWorker != "" && r.Backend == backendVZ {
+			return nil, errors.New("--gpu-worker is only supported on Linux")
 		}
 		if err := gpuSupported(r.Backend, opts.GPUWorker); err != nil {
 			return nil, err
@@ -420,18 +421,34 @@ func (r *Runtime) boot(ctx context.Context, info *Info) error {
 	if err != nil {
 		return err
 	}
-	stopFS := func() {}
+	// kido-vmm's vhost-user backends: live -v mounts (virtio-fs) and --gpu (virtio-metal). Both
+	// map guest RAM, which must then be shared memory.
+	var stops []func()
+	stopFS := func() {
+		for _, f := range stops {
+			f()
+		}
+	}
 	if len(shares) > 0 {
-		// Live -v mounts: kido-vmm serves them over vhost-user-fs, which needs guest RAM in
-		// shared memory it can map.
 		fsArgs, stop, err := startQEMUFS(dir, shares)
 		if err != nil {
 			return err
 		}
-		stopFS = stop
+		stops = append(stops, stop)
+		margs = append(margs, fsArgs...)
+	}
+	if info.GPU {
+		gpuArgs, stop, err := startQEMUMetal(dir, info)
+		if err != nil {
+			stopFS()
+			return err
+		}
+		stops = append(stops, stop)
+		margs = append(margs, gpuArgs...)
+	}
+	if len(stops) > 0 {
 		margs = append(margs, "-object", fmt.Sprintf("memory-backend-memfd,id=kidomem,size=%dM,share=on", info.MemoryMB),
 			"-machine", "memory-backend=kidomem")
-		margs = append(margs, fsArgs...)
 	}
 	args := qemuBootArgs(launch, info, imgDir, netdev, margs)
 	if restore != "" {

@@ -55,6 +55,11 @@ else ifeq ($(TARGET_OS)-$(TARGET_ARCH)-$(HOST_OS)-$(HOST_ARCH),linux-amd64-linux
 # vhost-user-fs backend for live -v mounts (kido-vmm --vhost-user-fs).
 BINARIES      := kido kido-agent kido-vmm
 BUILD_TARGETS := $(OUT)/kido $(OUT)/kido-agent $(OUT)/kido-vmm
+# --gpu on x86_64 hosts: kido-vmm --vhost-user-metal forwards the guest's Metal to kido-vk-worker
+ifeq ($(HAVE_VULKAN_HDR),yes)
+BINARIES      += kido-vk-worker
+BUILD_TARGETS += $(OUT)/kido-vk-worker
+endif
 SIGN_DEP      := build
 KIDO_ENV      := CGO_ENABLED=0 GOOS=$(TARGET_OS) GOARCH=$(TARGET_ARCH)
 HAVE_VMM      := yes
@@ -129,6 +134,10 @@ $(OUT)/kido-vmm: $(VMM_LINUX_SOURCES)
 	@mkdir -p $(OUT)
 	cd vmm-linux && $(CARGO) build --release --locked
 	cp vmm-linux/target/release/kido-vmm $@
+$(OUT)/kido-vk-worker: $(wildcard vmm-linux/vk-worker/*.c vmm-linux/vk-worker/*.h) vmm-linux/vk-worker/Makefile
+	@mkdir -p $(OUT)
+	$(MAKE) -C vmm-linux/vk-worker kido-vk-worker
+	cp vmm-linux/vk-worker/kido-vk-worker $@
 endif
 ifeq ($(TARGET_OS)-$(TARGET_ARCH),linux-arm64)
 ifeq ($(HOST_OS)-$(HOST_ARCH)-$(HAVE_VULKAN_HDR),linux-arm64-yes)
@@ -166,7 +175,7 @@ dist: $(SIGN_DEP)
 ifeq ($(HAVE_VMM),yes)
 	install -m 0755 $(OUT)/kido-vmm $(DIST_ROOT)/libexec/kido/kido-vmm
 endif
-ifeq ($(TARGET_OS)-$(TARGET_ARCH),linux-arm64)
+ifneq ($(filter linux-arm64 linux-amd64,$(TARGET_OS)-$(TARGET_ARCH)),)
 	@for h in kido-vk-worker kido-probe; do \
 	  if [ -f "$(OUT)/$$h" ]; then install -m 0755 "$(OUT)/$$h" "$(DIST_ROOT)/libexec/kido/$$h"; fi; \
 	done
@@ -199,7 +208,7 @@ install: $(SIGN_DEP)
 ifeq ($(HAVE_VMM),yes)
 	install -m 0755 $(OUT)/kido-vmm $(LIBEXECDIR)/kido-vmm
 endif
-ifeq ($(TARGET_OS)-$(TARGET_ARCH),linux-arm64)
+ifneq ($(filter linux-arm64 linux-amd64,$(TARGET_OS)-$(TARGET_ARCH)),)
 	@for h in kido-vk-worker kido-probe; do \
 	  if [ -f "$(OUT)/$$h" ]; then echo "install -m 0755 $(OUT)/$$h $(LIBEXECDIR)/$$h"; \
 	    install -m 0755 "$(OUT)/$$h" "$(LIBEXECDIR)/$$h"; fi; \
