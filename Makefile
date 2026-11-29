@@ -27,6 +27,10 @@ VERSION ?= $(shell v=$$(git describe --always --dirty 2>/dev/null) && echo "$$v"
 DEV_QEMU ?=
 # Likewise a development kido-vmm (internal/runtime.DevVMM); installs use libexec/kido/kido-vmm.
 DEV_VMM ?=
+# Optional path to a built kido-sh/air2 checkout or install prefix, enabling precompiled
+# .metallib (Apple AIR) compilation in kido-vk-worker on Linux. When unset, vmm-linux/vk-worker
+# still auto-detects a sibling ../air2 checkout or pkg-config air2, and builds without air2 when absent.
+AIR2_DIR ?=
 
 # DEVELOPER_ID="Developer ID Application: NAME (TEAMID)" switches `make sign` from ad-hoc signing
 # to Developer ID with the hardened runtime and a secure timestamp.
@@ -134,9 +138,17 @@ $(OUT)/kido-vmm: $(VMM_LINUX_SOURCES)
 	@mkdir -p $(OUT)
 	cd vmm-linux && $(CARGO) build --release --locked
 	cp vmm-linux/target/release/kido-vmm $@
-$(OUT)/kido-vk-worker: $(wildcard vmm-linux/vk-worker/*.c vmm-linux/vk-worker/*.h) vmm-linux/vk-worker/Makefile
+# Track the air2 configuration so toggling AIR2_DIR / ENABLE_AIR2 (or adding ../air2 / pkg-config air2)
+# triggers a clean rebuild of kido-vk-worker instead of reusing stale objects.
+VK_WORKER_AIR2_DIR := $(if $(AIR2_DIR),$(abspath $(AIR2_DIR)))
+VK_WORKER_AIR2_KEY := $(VK_WORKER_AIR2_DIR)|$(AIR2_INCDIR)|$(AIR2_LIBDIR)|$(ENABLE_AIR2)|$(LLVM_CONFIG)|$(wildcard ../air2/target/release/libair2.a ../air2/target/debug/libair2.a ../air2/lib/libair2.a)|$(shell pkg-config --exists air2 2>/dev/null && echo 1 || echo 0)
+$(OUT)/.vk-worker-air2: FORCE
 	@mkdir -p $(OUT)
-	$(MAKE) -C vmm-linux/vk-worker kido-vk-worker
+	@echo '$(VK_WORKER_AIR2_KEY)' | cmp -s - $@ || echo '$(VK_WORKER_AIR2_KEY)' > $@
+$(OUT)/kido-vk-worker: $(wildcard vmm-linux/vk-worker/*.c vmm-linux/vk-worker/*.h) vmm-linux/vk-worker/Makefile $(OUT)/.vk-worker-air2
+	@mkdir -p $(OUT)
+	$(MAKE) -C vmm-linux/vk-worker clean
+	$(MAKE) -C vmm-linux/vk-worker $(if $(VK_WORKER_AIR2_DIR),AIR2_DIR="$(VK_WORKER_AIR2_DIR)") kido-vk-worker
 	cp vmm-linux/vk-worker/kido-vk-worker $@
 endif
 ifeq ($(TARGET_OS)-$(TARGET_ARCH),linux-arm64)
