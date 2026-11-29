@@ -35,6 +35,6 @@ func startQEMUFS(string, []mount.Share) ([]string, func(), error) {
 	return nil, nil, errors.New("live mounts need the vz backend on macOS")
 }
 
-func prepareQEMUBootX86(string, string) (*qemuLaunch, error) {
+func prepareQEMUBootX86(string, string, bool) (*qemuLaunch, error) {
 	return nil, errors.New("native x86_64 images run on Linux hosts (QEMU with OVMF)")
 }

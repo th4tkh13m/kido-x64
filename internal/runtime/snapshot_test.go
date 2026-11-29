@@ -139,11 +139,17 @@ func TestCheckForkableInvariants(t *testing.T) {
 		t.Fatalf("gpu container: got err=%v, want --gpu error", err)
 	}
 
-	// 3. QEMU backend -> rejected.
+	// 3. QEMU backend -> snapshot-capable through its monitor; without one it is rejected.
 	qemuCtr := makeFakeContainer(t, rt, "000000000003", "qemu-c", backendQEMU, true, false)
 	qemuCtr, _ = rt.load(qemuCtr.ID)
-	if err := rt.checkForkable(qemuCtr); err == nil || !strings.Contains(err.Error(), "vz") {
-		t.Fatalf("qemu container: got err=%v, want backend error", err)
+	if err := rt.checkForkable(qemuCtr); err == nil || !strings.Contains(err.Error(), "control socket") {
+		t.Fatalf("qemu container without a monitor: got err=%v, want control socket error", err)
+	}
+	if err := os.WriteFile(rt.file(qemuCtr.ID, "monitor.sock"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := rt.checkForkable(qemuCtr); err != nil {
+		t.Fatalf("qemu container with a monitor: got err=%v, want nil", err)
 	}
 
 	// 4. Live virtio-fs host directory share -> rejected.

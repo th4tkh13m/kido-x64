@@ -347,17 +347,21 @@ func (r *Runtime) boot(ctx context.Context, info *Info) error {
 		return r.QEMUErr
 	}
 	var launch *qemuLaunch
+	restore := info.restoreState
 	if info.GuestArch == archX86_64 {
-		launch, err = prepareQEMUBootX86(r.dir(info.ID), r.QEMU)
+		launch, err = prepareQEMUBootX86(r.dir(info.ID), r.QEMU, restore != "")
 	} else {
 		launch, err = prepareQEMUBoot(info.CPUs)
 	}
 	if err != nil {
 		return err
 	}
-	authArgs, err := r.authBootArgs(info.ID)
-	if err != nil {
-		return err
+	// a fork keeps the snapshot's pinned host key and agent identity, and its guest never boots
+	var authArgs []string
+	if restore == "" {
+		if authArgs, err = r.authBootArgs(info.ID); err != nil {
+			return err
+		}
 	}
 	agentPort, err := freePort("127.0.0.1", "tcp")
 	if err != nil {
@@ -430,6 +434,9 @@ func (r *Runtime) boot(ctx context.Context, info *Info) error {
 		margs = append(margs, fsArgs...)
 	}
 	args := qemuBootArgs(launch, info, imgDir, netdev, margs)
+	if restore != "" {
+		args = append(args, "-incoming", "file:"+restore)
+	}
 	qemuBin := r.QEMU
 	if launch.binary != "" {
 		qemuBin = launch.binary
@@ -466,6 +473,25 @@ func (r *Runtime) boot(ctx context.Context, info *Info) error {
 		return err
 	}
 
+	if restore != "" {
+		err = r.qemuContinueIncoming(info.ID, exited, launch.readyTimeout)
+		if err == nil {
+			err = r.waitAgentPinned(ctx, info.ID, agentPort, exited, launch.readyTimeout)
+		}
+		os.Remove(filepath.Join(dir, "qemu.cfg"))
+		os.Remove(filepath.Join(dir, qemuFwCfgArgs))
+		if err == nil {
+			return nil
+		}
+		cmd.Process.Kill()
+		select {
+		case <-exited:
+		case <-time.After(5 * time.Second):
+		}
+		info.PID, info.FinishedAt, info.Error = 0, time.Now().UTC(), Sanitize(err.Error())
+		r.save(info)
+		return fmt.Errorf("restore QEMU snapshot: %w", err)
+	}
 	err = r.waitAgentTimeout(ctx, info.ID, agentPort, exited, launch.readyTimeout)
 	os.Remove(filepath.Join(dir, "qemu.cfg"))
 	os.Remove(filepath.Join(dir, qemuFwCfgArgs))

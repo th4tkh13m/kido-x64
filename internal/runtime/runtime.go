@@ -109,26 +109,29 @@ type Info struct {
 	Labels      map[string]string    `json:"labels,omitempty"`
 	RootUUID    string               `json:"rootUUID"`
 	GuestArch   string               `json:"guestArch,omitempty"` // x86_64 for a native x86_64 image; empty is arm64
-	Main        *Process             `json:"main,omitempty"`
-	Detached    bool                 `json:"detached,omitempty"`
-	AutoRemove  bool                 `json:"autoRemove,omitempty"`
-	Restart     string               `json:"restart,omitempty"` // policy: always, unless-stopped or on-failure[:N]
-	Restarts    int                  `json:"restartCount,omitempty"`
-	UserStop    bool                 `json:"userStopped,omitempty"` // kido stop or kill: no restart until a kido start
-	Backend     string               `json:"backend,omitempty"`
-	AgentPort   int                  `json:"agentPort,omitempty"`
-	GuestIP     string               `json:"guestIP,omitempty"`
-	GuestGW     string               `json:"guestGW,omitempty"`
-	GuestMask   string               `json:"guestMask,omitempty"`
-	GuestMAC    string               `json:"guestMAC,omitempty"`
-	ExtraDisks  []SnapshotDisk       `json:"extraDisks,omitempty"`
-	PID         int                  `json:"pid,omitempty"`
-	PIDStart    int64                `json:"pidStart,omitempty"`
-	StartedAt   time.Time            `json:"startedAt,omitzero"`
-	FinishedAt  time.Time            `json:"finishedAt,omitzero"`
-	ExitCode    *int                 `json:"exitCode,omitempty"`
-	Stopping    bool                 `json:"stopping,omitempty"`
-	Error       string               `json:"error,omitempty"`
+
+	// restoreState, during a fork of a QEMU snapshot only: the saved VM state QEMU starts from
+	restoreState string
+	Main         *Process       `json:"main,omitempty"`
+	Detached     bool           `json:"detached,omitempty"`
+	AutoRemove   bool           `json:"autoRemove,omitempty"`
+	Restart      string         `json:"restart,omitempty"` // policy: always, unless-stopped or on-failure[:N]
+	Restarts     int            `json:"restartCount,omitempty"`
+	UserStop     bool           `json:"userStopped,omitempty"` // kido stop or kill: no restart until a kido start
+	Backend      string         `json:"backend,omitempty"`
+	AgentPort    int            `json:"agentPort,omitempty"`
+	GuestIP      string         `json:"guestIP,omitempty"`
+	GuestGW      string         `json:"guestGW,omitempty"`
+	GuestMask    string         `json:"guestMask,omitempty"`
+	GuestMAC     string         `json:"guestMAC,omitempty"`
+	ExtraDisks   []SnapshotDisk `json:"extraDisks,omitempty"`
+	PID          int            `json:"pid,omitempty"`
+	PIDStart     int64          `json:"pidStart,omitempty"`
+	StartedAt    time.Time      `json:"startedAt,omitzero"`
+	FinishedAt   time.Time      `json:"finishedAt,omitzero"`
+	ExitCode     *int           `json:"exitCode,omitempty"`
+	Stopping     bool           `json:"stopping,omitempty"`
+	Error        string         `json:"error,omitempty"`
 
 	State engine.State `json:"state"`
 }

@@ -252,6 +252,7 @@ Copy mounts (files, and directories on QEMU, with an image without the label or 
 | `ps`, `logs`, `inspect`, `port`, `rename`, `rm` | List, read the output (`logs --console`: the serial console; `--tail`), inspect (JSON), ports, rename, remove |
 | `build` | Build an image from a Kidofile (honouring `.kidoignore`): multi-stage `FROM [AS NAME]`, `RUN`, `COPY [--from=STAGE|INDEX|IMAGE]`, `ADD` (local files only, archives not unpacked), `ENV`, `ARG`, `WORKDIR`, `USER`, `ENTRYPOINT`, `CMD`, `LABEL`, `EXPOSE`. No `SHELL`. `--target` builds up to a named stage. `-q` prints only the image ID. `--no-cache` and `--pull` are accepted, but kido has no build cache and does not look for a newer FROM image |
 | `commit` | Create an image from a container's disk |
+| `snapshot create`, `snapshot ls`, `snapshot inspect`, `snapshot rm`, `fork` | Memory snapshots of a running container and forks of them (or of a running container directly): on vz, kvm and QEMU (where QEMU migrates the VM state to a file, and a fork starts with `-incoming`). Containers with live `-v` mounts or `--gpu` cannot be snapshotted |
 | `images`, `rmi`, `tag`, `save`, `load` | List, remove and tag images; save them to and load them from an OCI-layout tar archive |
 | `history` | An image's parent chain: ID, created, created-by and comment when recorded, size (`-H --no-trunc -q --format`) |
 | `image import` | Import a base image directory (`disk.img`, `kernel`, `initrd.cpio`, `image.json`) |

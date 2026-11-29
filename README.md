@@ -64,8 +64,11 @@ platform, a pull preferring the host's own architecture when an index has both.
 
 On both kinds `-v` mounts are live: kido-vmm here is not a VMM but QEMU's vhost-user-fs backend
 (`kido-vmm --vhost-user-fs`), serving kido's own virtio-fs. Without kido-vmm, or with
-`--copy-mounts`, files are copied in and out. Metal GPU acceleration needs kido-vmm's arm64 KVM VMM
-and is not available on x86_64 hosts. `kl`'s package repository publishes arm64 packages only.
+`--copy-mounts`, files are copied in and out. `kido snapshot create` and `kido fork` work on QEMU
+containers too (both kinds), through QEMU's own state migration: a fork of a native x86_64 container
+starts in under a second. Like on the other backends, a container with live mounts cannot be
+snapshotted. Metal GPU acceleration needs kido-vmm's arm64 KVM VMM and is not available on x86_64
+hosts.
 
 ## Examples
 

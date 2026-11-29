@@ -188,7 +188,7 @@ func findQEMUX86(aarch64 string) (string, error) {
 // prepareQEMUBootX86 sets up a native x86_64 guest: q35 with KVM when the host is x86_64 and
 // /dev/kvm opens (TCG otherwise), OVMF with this container's own variable store, which boots
 // xnu-loader from the disk's ESP, and the boot-args through fw_cfg.
-func prepareQEMUBootX86(dir, aarch64QEMU string) (*qemuLaunch, error) {
+func prepareQEMUBootX86(dir, aarch64QEMU string, keepVars bool) (*qemuLaunch, error) {
 	bin, err := findQEMUX86(aarch64QEMU)
 	if err != nil {
 		return nil, err
@@ -197,12 +197,15 @@ func prepareQEMUBootX86(dir, aarch64QEMU string) (*qemuLaunch, error) {
 	if err != nil {
 		return nil, err
 	}
-	tmpl, err := os.ReadFile(vars)
-	if err != nil {
-		return nil, fmt.Errorf("OVMF variable store: %w", err)
-	}
-	if err := writeFileAtomic(filepath.Join(dir, "ovmf-vars.fd"), tmpl); err != nil {
-		return nil, err
+	// a fresh variable store every boot; a fork keeps the one cloned from its snapshot
+	if _, serr := os.Stat(filepath.Join(dir, "ovmf-vars.fd")); !keepVars || serr != nil {
+		tmpl, err := os.ReadFile(vars)
+		if err != nil {
+			return nil, fmt.Errorf("OVMF variable store: %w", err)
+		}
+		if err := writeFileAtomic(filepath.Join(dir, "ovmf-vars.fd"), tmpl); err != nil {
+			return nil, err
+		}
 	}
 	accel := []string{"-accel", "tcg,thread=multi", "-cpu", "max"}
 	timeout := tcgReadyTimeout

@@ -50,7 +50,8 @@ type Snapshot struct {
 	Image      string            `json:"image"`
 	RootUUID   string            `json:"rootUUID"`
 	Backend    string            `json:"backend"`
-	DiskFormat string            `json:"diskFormat"` // "cow" or "raw"
+	DiskFormat string            `json:"diskFormat"` // "cow", "raw" or "qcow2" (QEMU)
+	GuestArch  string            `json:"guestArch,omitempty"`
 	CPUs       int               `json:"cpus"`
 	MemoryMB   int               `json:"memoryMB"`
 	Network    string            `json:"network,omitempty"`
@@ -212,12 +213,8 @@ func (r *Runtime) checkForkable(info *Info) error {
 	if info.GPU {
 		return fmt.Errorf("container %s uses --gpu; containers with GPU passthrough cannot be snapshotted or forked", info.Name)
 	}
-	if info.Backend != backendVZ && info.Backend != backendKVM {
-		backend := info.Backend
-		if backend == "" {
-			backend = backendQEMU
-		}
-		return fmt.Errorf("container %s uses backend %q; memory snapshots and forks require the vz (macOS) or kvm (ARM64 Linux) backend", info.Name, backend)
+	if info.Backend != backendVZ && info.Backend != backendKVM && info.Backend != backendQEMU {
+		return fmt.Errorf("container %s uses backend %q, which has no memory snapshots", info.Name, info.Backend)
 	}
 	mounts, err := r.Mounts(info.ID)
 	if err != nil {
@@ -232,7 +229,11 @@ func (r *Runtime) checkForkable(info *Info) error {
 	if len(liveTargets) > 0 {
 		return fmt.Errorf("container %s has live virtio-fs host mount(s) (%s); recreate with --copy-mounts to allow snapshots and forks", info.Name, strings.Join(liveTargets, ", "))
 	}
-	if _, err := os.Lstat(r.file(info.ID, "control.sock")); err != nil {
+	sock := "control.sock"
+	if info.Backend == backendQEMU {
+		sock = "monitor.sock"
+	}
+	if _, err := os.Lstat(r.file(info.ID, sock)); err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return fmt.Errorf("container %s has no VMM control socket; stop and start it again with a snapshot-capable kido", info.Name)
 		}
@@ -358,13 +359,19 @@ func (r *Runtime) createSnapshotToDir(ctx context.Context, containerID, snapName
 	}
 
 	srcDir := r.dir(info.ID)
-	if _, err := vmmControl(srcDir, "PAUSE", snapshotControlTimeout); err != nil {
+	pause := func() error { _, err := vmmControl(srcDir, "PAUSE", snapshotControlTimeout); return err }
+	resume := func() error { _, err := vmmControl(srcDir, "RESUME", snapshotControlTimeout); return err }
+	if info.Backend == backendQEMU {
+		pause = func() error { return r.qemuPause(info.ID) }
+		resume = func() error { return r.qemuResume(info.ID) }
+	}
+	if err := pause(); err != nil {
 		return nil, fmt.Errorf("pause container %s: %w", info.Name, err)
 	}
 	needResume := true
 	defer func() {
 		if needResume {
-			_, _ = vmmControl(srcDir, "RESUME", snapshotControlTimeout)
+			_ = resume()
 		}
 	}()
 
@@ -385,6 +392,10 @@ func (r *Runtime) createSnapshotToDir(ctx context.Context, containerID, snapName
 		if _, err := vmmControl(srcDir, "SNAPSHOT "+tmpDir, snapshotSaveTimeout); err != nil {
 			return nil, fmt.Errorf("save KVM state for %s: %w", info.Name, err)
 		}
+	case backendQEMU:
+		if err := r.qemuSaveState(info.ID, filepath.Join(tmpDir, qemuStateFile), snapshotSaveTimeout); err != nil {
+			return nil, fmt.Errorf("save QEMU state for %s: %w", info.Name, err)
+		}
 	default:
 		return nil, fmt.Errorf("unsupported backend %q for snapshot", info.Backend)
 	}
@@ -400,7 +411,12 @@ func (r *Runtime) createSnapshotToDir(ctx context.Context, containerID, snapName
 	// Snapshot root disk.
 	diskFormat := "raw"
 	cowPath := filepath.Join(srcDir, "disk.cow")
-	if st, err := os.Lstat(cowPath); err == nil {
+	if info.Backend == backendQEMU {
+		diskFormat = "qcow2"
+		if err := qemuSnapshotFiles(srcDir, tmpDir); err != nil {
+			return nil, err
+		}
+	} else if st, err := os.Lstat(cowPath); err == nil {
 		if !st.Mode().IsRegular() {
 			return nil, fmt.Errorf("container %s: disk.cow is not a regular file", info.Name)
 		}
@@ -486,6 +502,7 @@ func (r *Runtime) createSnapshotToDir(ctx context.Context, containerID, snapName
 		RootUUID:   info.RootUUID,
 		Backend:    info.Backend,
 		DiskFormat: diskFormat,
+		GuestArch:  info.GuestArch,
 		CPUs:       info.CPUs,
 		MemoryMB:   info.MemoryMB,
 		Network:    info.Network,
@@ -522,7 +539,7 @@ func (r *Runtime) createSnapshotToDir(ctx context.Context, containerID, snapName
 			return nil, err
 		}
 	} else {
-		if _, err := vmmControl(srcDir, "RESUME", snapshotControlTimeout); err != nil {
+		if err := resume(); err != nil {
 			return nil, fmt.Errorf("resume container %s after snapshot: %w", info.Name, err)
 		}
 		needResume = false
@@ -734,6 +751,10 @@ func (r *Runtime) Fork(ctx context.Context, sourceRef string, opts ForkOptions) 
 		if stdruntime.GOOS != "linux" {
 			return nil, errors.New("kvm snapshots can only be forked on ARM64 Linux")
 		}
+	case backendQEMU:
+		if stdruntime.GOOS != "linux" {
+			return nil, errors.New("qemu snapshots can only be forked on Linux")
+		}
 	default:
 		return nil, fmt.Errorf("snapshot backend %q cannot be forked", snap.Backend)
 	}
@@ -803,10 +824,13 @@ func (r *Runtime) Fork(ctx context.Context, sourceRef string, opts ForkOptions) 
 		}
 	}
 
-	// Clone root disk and any extra disks into the new container directory.
-	if err := forkDiskFromSnapshot(snap, snapDir, dstDir); err != nil {
-		cleanupOnErr()
-		return nil, fmt.Errorf("clone root disk: %w", err)
+	// Clone root disk and any extra disks into the new container directory (QEMU's overlay is
+	// cloned by qemuRestore).
+	if snap.Backend != backendQEMU {
+		if err := forkDiskFromSnapshot(snap, snapDir, dstDir); err != nil {
+			cleanupOnErr()
+			return nil, fmt.Errorf("clone root disk: %w", err)
+		}
 	}
 	var dstExtras []SnapshotDisk
 	if len(snap.ExtraDisks) > 0 {
@@ -850,6 +874,8 @@ func (r *Runtime) Fork(ctx context.Context, sourceRef string, opts ForkOptions) 
 		err = r.vzRestore(ctx, info, snap, snapDir)
 	case backendKVM:
 		err = r.kvmRestore(ctx, info, snap, snapDir)
+	case backendQEMU:
+		err = r.qemuRestore(func(i *Info) error { return r.boot(ctx, i) }, info, snap, snapDir)
 	}
 	if err != nil {
 		cleanupOnErr()
