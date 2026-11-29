@@ -54,7 +54,7 @@ struct Cli {
         help = "Repository channel: latest or nightly (default: latest)"
     )]
     channel: Option<String>,
-    #[arg(long, global = true, help = "Target architecture: arm64 or arm64e")]
+    #[arg(long, global = true, help = "Target architecture: arm64, arm64e or x86_64")]
     arch: Option<String>,
     #[arg(long, global = true)]
     keys: Option<PathBuf>,
@@ -547,6 +547,10 @@ fn which(cli: &Cli, cfg: &EffectiveConfig, db: &Db, path: &str) -> Result<ExitCo
 }
 
 fn host_arch() -> String {
+    // the native x86_64 KidoDarwin: its packages are built for x86_64
+    if cfg!(target_arch = "x86_64") {
+        return "x86_64".to_owned();
+    }
     for sysctl in ["/usr/sbin/sysctl", "/sbin/sysctl", "/bin/sysctl"] {
         if let Ok(out) = Command::new(sysctl)
             .args(["-n", "hw.optional.arm.FEAT_PAuth"])

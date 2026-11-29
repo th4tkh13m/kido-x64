@@ -22,7 +22,7 @@ use time::format_description::well_known::Rfc3339;
 pub const DEFAULT_KL_VERSION: &str = "v1";
 pub const DEFAULT_CHANNEL: &str = "latest";
 pub const CHANNELS: &[&str] = &["latest", "nightly"];
-pub const ARCHES: &[&str] = &["arm64", "arm64e"];
+pub const ARCHES: &[&str] = &["arm64", "arm64e", "x86_64"];
 
 #[derive(Debug)]
 pub enum Error {
@@ -966,8 +966,11 @@ mod tests {
             check_channel(good).unwrap();
         }
 
-        for bad in ["", "x86_64", "ARM64", "../arm64"] {
+        for bad in ["", "i386", "ARM64", "X86_64", "../arm64"] {
             assert!(check_arch(bad).is_err(), "arch {bad:?} was accepted");
+        }
+        for good in ["arm64", "arm64e", "x86_64"] {
+            check_arch(good).unwrap();
         }
     }
 
