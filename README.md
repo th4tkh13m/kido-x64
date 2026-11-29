@@ -67,8 +67,9 @@ On both kinds `-v` mounts are live: kido-vmm here is not a VMM but QEMU's vhost-
 `--copy-mounts`, files are copied in and out. `kido snapshot create` and `kido fork` work on QEMU
 containers too (both kinds), through QEMU's own state migration: a fork of a native x86_64 container
 starts in under a second. Like on the other backends, a container with live mounts cannot be
-snapshotted. Metal GPU acceleration needs kido-vmm's arm64 KVM VMM and is not available on x86_64
-hosts.
+snapshotted. `kl` works on native x86_64 images with x86_64 packages from a repository you build and sign with
+darwin-x64's `scripts/kl-x86_64-repo.sh` (kl.kido.sh publishes arm64 only). Metal GPU acceleration
+needs kido-vmm's arm64 KVM VMM and is not available on x86_64 hosts.
 
 ## Examples
 
